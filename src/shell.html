@@ -1,0 +1,46 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>Подключения</title>
+  <link rel="stylesheet" href="./theme.css">
+  <script defer src="./shell.js"></script>
+</head>
+<body class="host-shell">
+  <header class="host-header">
+    <a class="host-home" href="./">Подключения</a>
+    <div id="account" class="host-account" hidden>
+      <span id="identity"></span>
+      <button id="logout" type="button">Выйти</button>
+    </div>
+  </header>
+  <main class="host-main">
+    <p id="status" class="host-status" role="status">Проверяем сессию…</p>
+    <section id="sign-in" class="host-sign-in" aria-labelledby="sign-in-title" hidden>
+      <h1 id="sign-in-title">Вход</h1>
+      <p>Войдите, чтобы открыть интерфейсы ваших подключений.</p>
+      <form id="login-form">
+        <label>Логин<input name="login" autocomplete="username" required></label>
+        <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Войти</button>
+      </form>
+    </section>
+    <section id="workspace" class="host-workspace" aria-labelledby="workspace-title" hidden>
+      <nav class="host-list" aria-labelledby="workspace-title">
+        <h1 id="workspace-title">Подключения</h1>
+        <p id="empty-list" hidden>Нет доступных интерфейсов.</p>
+        <ul id="connections"></ul>
+      </nav>
+      <section class="host-view" aria-labelledby="view-title">
+        <div class="host-view-heading">
+          <h2 id="view-title">Интерфейс плагина</h2>
+          <button id="close" type="button" hidden>Закрыть</button>
+        </div>
+        <p id="view-empty">Выберите подключение в списке.</p>
+        <div id="frame-container"></div>
+      </section>
+    </section>
+  </main>
+</body>
+</html>
