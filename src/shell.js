@@ -1,4 +1,4 @@
-'use strict';
+/* global csrf */
 
 const $ = id => document.getElementById(id);
 const api = '/api/v1';
@@ -16,9 +16,16 @@ function announce(message = '') {
 }
 
 async function request(path, { signal, body, method = body === undefined ? 'GET' : 'POST' } = {}) {
+  const headers = new Headers();
+  if (body !== undefined) headers.set('Content-Type', 'application/json');
+  if (csrf && method !== 'GET') {
+    const [cookie, header] = csrf;
+    const prefix = `${cookie}=`;
+    const token = document.cookie.split('; ').find(item => item.startsWith(prefix));
+    if (token) headers.set(header, token.slice(prefix.length));
+  }
   const response = await fetch(api + path, {
-    method, signal, credentials: 'same-origin', cache: 'no-store',
-    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    method, signal, headers, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify(body),
   });
   if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
   return response;
@@ -53,7 +60,8 @@ function signOut(message) {
 }
 
 function renderCatalog(next) {
-  if (opened && (opened.revision !== next.revision || !next.connections.some(item => item.id === opened.id))) {
+  if (opened && (opened.revision !== next.revision || !next.connections.some(item =>
+    item.id === opened.id && JSON.stringify(item.permissions) === opened.permissions))) {
     closeFrame('Подключение изменилось или стало недоступно. Откройте интерфейс заново.');
   }
   const changed = !catalog || catalog.revision !== next.revision ||
@@ -75,7 +83,7 @@ function renderCatalog(next) {
     const meta = document.createElement('span');
     meta.textContent = `${item.package} · ${item.version}`;
     button.append(title, meta);
-    button.addEventListener('click', () => openFrame(item, button));
+    button.addEventListener('click', () => openFrame(catalog.connections.find(c => c.id === item.id), button));
     row.append(button);
     return row;
   }));
@@ -117,7 +125,7 @@ async function refreshCatalog() {
 
 async function loadSession() {
   try {
-    user = await (await request('/auth/me')).json();
+    user = await (await request('/me')).json();
   } catch (error) {
     if (error.status !== 401) {
       signOut('Не удалось проверить сессию.');
@@ -127,7 +135,7 @@ async function loadSession() {
     return;
   }
   $('sign-in').hidden = true;
-  $('identity').textContent = user.name || user.login;
+  $('identity').textContent = user.name || user.username;
   $('workspace').hidden = $('account').hidden = false;
   announce();
   await refreshCatalog();
@@ -140,7 +148,7 @@ loginForm.addEventListener('submit', async event => {
   announce();
   try {
     await request('/auth/login', { body: {
-      login: loginForm.elements.login.value,
+      username: loginForm.elements.login.value,
       password: loginForm.elements.password.value,
     } });
     loginForm.reset();
@@ -182,6 +190,7 @@ function openFrame(item, button) {
   const session = {
     id: item.id,
     uid: user.uid,
+    permissions: JSON.stringify(item.permissions),
     revision: catalog.revision,
     controller: new AbortController(),
     endpoint: `/ui/connections/${encodeURIComponent(item.id)}`,
