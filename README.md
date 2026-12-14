@@ -6,7 +6,7 @@
 
 ## Сборка
 
-Rust stable, редакция 2024, PostgreSQL, `protoc`. Рядом с каталогом этого крейта разместите репозитории организации [svod-platform](https://github.com/svod-platform): `svod-kernel` (0.4, ветка `migrate/jiff-diesel-2.4`), `svod-plugin-host`, `svod-plugin-rbac`, `svod-plugin-protocol`, `svod-plugin-sdk`.
+Rust stable, редакция 2024, PostgreSQL, `protoc`. Разместите рядом `svod-kernel` 0.4 с `EventRouter`, `svod-plugin-host`, `svod-plugin-rbac`, `svod-plugin-protocol` и `svod-plugin-sdk` для gRPC v2.
 
 ```sh
 cargo test --locked
