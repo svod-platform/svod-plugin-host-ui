@@ -166,12 +166,10 @@ async fn connections(
     let registry = state.require::<Registry>();
     let snapshot = registry.snapshot();
     let mut connections = Vec::new();
-    for connection in snapshot.connections.values() {
-        match authorize(&state, &user, UI_ACTION, &connection.id).await {
-            Ok(()) => {}
-            Err(AppError::Forbidden) => continue,
-            Err(error) => return Err(error),
-        }
+    for connection in snapshot
+        .visible_connections(&state, &user, UI_ACTION, |_| true)
+        .await?
+    {
         if ui_asset(&connection.directory).await?.is_some() {
             connections.push(UiConnection {
                 id: connection.id.clone(),
@@ -180,7 +178,7 @@ async fn connections(
             });
         }
     }
-    check_revision(registry.snapshot().revision, snapshot.revision)?;
+    registry.snapshot().check_revision(snapshot.revision)?;
     Ok(Json(UiCatalog {
         uid: user.uid,
         revision: snapshot.revision.to_string(),
@@ -224,7 +222,7 @@ async fn document(
     let revision = revision.number()?;
     let (registry, _, path) = active_ui(&state, &user, &id, revision).await?;
     let html = read_document(path).await?;
-    check_revision(registry.snapshot().revision, revision)?;
+    registry.snapshot().check_revision(revision)?;
     // The response policy also applies when the document is opened outside the host iframe.
     let mut document =
         String::with_capacity(html.len() + theme.0.len().div_ceil(3) * 4 + BRIDGE.len() + 256);
@@ -296,10 +294,10 @@ async fn run_query(
         .iter()
         .find(|query| query.name == request.name && query.variant == request.variant)
         .ok_or(AppError::NotFound)?;
-    check_revision(registry.snapshot().revision, revision)?;
+    registry.snapshot().check_revision(revision)?;
     let result = connection.call(&state, &user, query, request.args).await;
     authorize(&state, &user, UI_ACTION, &id).await?;
-    check_revision(registry.snapshot().revision, revision)?;
+    registry.snapshot().check_revision(revision)?;
     result.map(Json)
 }
 
@@ -309,22 +307,12 @@ async fn active_ui(
     id: &str,
     revision: u64,
 ) -> ApiResult<(Arc<Registry>, Arc<Connection>, PathBuf)> {
-    authorize(state, user, UI_ACTION, id).await?;
-    let registry = state.require::<Registry>();
-    let snapshot = registry.snapshot();
-    check_revision(snapshot.revision, revision)?;
-    let connection = snapshot.connections.get(id).ok_or(AppError::NotFound)?;
+    let (registry, connection) =
+        Registry::authorized_connection(state, user, id, UI_ACTION, Some(revision)).await?;
     let path = ui_asset(&connection.directory)
         .await?
         .ok_or(AppError::NotFound)?;
-    Ok((registry, connection.clone(), path))
-}
-
-fn check_revision(current: u64, requested: u64) -> ApiResult<()> {
-    if current != requested {
-        return Err(AppError::Conflict("реестр подключений изменился".into()));
-    }
-    Ok(())
+    Ok((registry, connection, path))
 }
 
 async fn ui_asset(directory: &std::path::Path) -> ApiResult<Option<PathBuf>> {

@@ -76,14 +76,16 @@ fn a_stale_frame_cannot_round_a_revision_into_the_current_generation() -> Result
         revision: "9007199254740993".into(),
     }
     .number()?;
-    assert!(matches!(
-        check_revision(revision + 1, revision),
-        Err(AppError::Conflict(_))
-    ));
-    assert!(matches!(
-        check_revision(revision - 1, revision),
-        Err(AppError::Conflict(_))
-    ));
+    for current in [revision - 1, revision + 1] {
+        let snapshot = svod_plugin_host::Snapshot {
+            revision: current,
+            ..Default::default()
+        };
+        assert!(matches!(
+            snapshot.check_revision(revision),
+            Err(AppError::Conflict(_))
+        ));
+    }
     assert!(matches!(
         Revision {
             revision: "-1".into()
