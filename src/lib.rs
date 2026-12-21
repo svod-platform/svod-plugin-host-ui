@@ -13,13 +13,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::Value;
 use svod_kernel::{
     AppState,
-    domain::access::AuthUser,
     error::{ApiResult, AppError},
     plugin::{Plugin, PluginDep, PluginManifest},
     session::CurrentUser,
 };
 use svod_plugin_host::{Connection, Registry};
-use svod_plugin_rbac::authorize;
+use svod_plugin_rbac::PermissionSet;
 use tokio::io::AsyncReadExt;
 use utoipa::{OpenApi, ToSchema};
 
@@ -43,6 +42,15 @@ impl PluginHostUi {
 }
 
 impl Plugin for PluginHostUi {
+    fn permissions(&self) -> &'static [svod_kernel::plugin::Permission] {
+        use svod_kernel::plugin::Permission;
+        const ACTIONS: &[Permission] = &[Permission::new(
+            UI_ACTION,
+            "Открывать интерфейс подключения",
+        )];
+        ACTIONS
+    }
+
     fn manifest(&self) -> PluginManifest {
         PluginManifest {
             id: "plugin-host-ui",
@@ -131,11 +139,28 @@ async fn stylesheet(Extension(theme): Extension<Theme>) -> impl IntoResponse {
 #[utoipa::path(get, path = "/api/v1/ui/shell.js", tag = "Plugin UI", responses(
     (status = 200, description = "Host shell client", body = String, content_type = "text/javascript")
 ))]
-async fn shell_script() -> impl IntoResponse {
-    (
+async fn shell_script(State(state): State<AppState>) -> ApiResult<impl IntoResponse> {
+    let layer = state.get::<dyn svod_kernel::session::SessionLayer>();
+    let csrf = serde_json::to_string(&layer.as_ref().and_then(|layer| layer.csrf_transport()))
+        .map_err(svod_kernel::storage::internal)?;
+    Ok((
         [(header::CONTENT_TYPE, "text/javascript; charset=utf-8")],
-        include_str!("shell.js"),
-    )
+        format!(
+            "'use strict';\nconst csrf = {csrf};\n{}",
+            include_str!("shell.js")
+        ),
+    ))
+}
+
+fn permission_map(
+    connection: &Connection,
+    access: &PermissionSet,
+) -> std::collections::BTreeMap<String, bool> {
+    connection
+        .permissions
+        .iter()
+        .map(|p| (p.key.clone(), access.allows(&p.key, &connection.id)))
+        .collect()
 }
 
 #[derive(Serialize, ToSchema)]
@@ -143,6 +168,7 @@ struct UiConnection {
     id: String,
     package: String,
     version: String,
+    permissions: std::collections::BTreeMap<String, bool>,
 }
 
 #[derive(Serialize, ToSchema)]
@@ -166,15 +192,17 @@ async fn connections(
     let registry = state.require::<Registry>();
     let snapshot = registry.snapshot();
     let mut connections = Vec::new();
-    for connection in snapshot
-        .visible_connections(&state, &user, UI_ACTION, |_| true)
-        .await?
-    {
-        if ui_asset(&connection.directory).await?.is_some() {
+    let access = PermissionSet::load(&state, &user).await?;
+    for connection in snapshot.connections.values() {
+        if access.allows(UI_ACTION, &connection.id)
+            && access.allows_all(&connection.ui_permissions, &connection.id)
+            && ui_asset(&connection.directory).await?.is_some()
+        {
             connections.push(UiConnection {
                 id: connection.id.clone(),
                 package: connection.package.clone(),
                 version: connection.version.clone(),
+                permissions: permission_map(connection, &access),
             });
         }
     }
@@ -220,7 +248,10 @@ async fn document(
     Query(revision): Query<Revision>,
 ) -> ApiResult<impl IntoResponse> {
     let revision = revision.number()?;
-    let (registry, _, path) = active_ui(&state, &user, &id, revision).await?;
+    let access = PermissionSet::load(&state, &user).await?;
+    let (registry, connection, path) = active_ui(&state, &access, &id, revision).await?;
+    let permissions = serde_json::to_string(&permission_map(&connection, &access))
+        .map_err(svod_kernel::storage::internal)?;
     let html = read_document(path).await?;
     registry.snapshot().check_revision(revision)?;
     // The response policy also applies when the document is opened outside the host iframe.
@@ -232,7 +263,9 @@ async fn document(
         "<link rel=\"stylesheet\" href=\"data:text/css;charset=utf-8;base64,"
     ));
     STANDARD.encode_string(theme.0, &mut document);
-    document.push_str("\"><script>");
+    document.push_str("\"><script data-permissions=\"");
+    STANDARD.encode_string(permissions, &mut document);
+    document.push_str("\">");
     document.push_str(BRIDGE);
     document.push_str("</script>");
     document.push_str(&html);
@@ -286,9 +319,11 @@ async fn run_query(
         revision: request.revision,
     }
     .number()?;
-    let (registry, connection, _) = active_ui(&state, &user, &id, revision).await?;
-    // Check discovery permissions before looking up a name or variant.
-    authorize(&state, &user, "queries.execute", &id).await?;
+    let access = PermissionSet::load(&state, &user).await?;
+    let (registry, connection, _) = active_ui(&state, &access, &id, revision).await?;
+    if !access.allows("queries.execute", &id) {
+        return Err(AppError::Forbidden);
+    }
     let query = connection
         .queries
         .iter()
@@ -296,19 +331,38 @@ async fn run_query(
         .ok_or(AppError::NotFound)?;
     registry.snapshot().check_revision(revision)?;
     let result = connection.call(&state, &user, query, request.args).await;
-    authorize(&state, &user, UI_ACTION, &id).await?;
+    let current = PermissionSet::load(&state, &user).await?;
+    if !current.allows(UI_ACTION, &id)
+        || !current.allows_all(&connection.ui_permissions, &id)
+        || !current.allows("queries.execute", &id)
+        || !current.allows_all(&query.required_permissions, &id)
+    {
+        return Err(AppError::Forbidden);
+    }
     registry.snapshot().check_revision(revision)?;
     result.map(Json)
 }
 
 async fn active_ui(
     state: &AppState,
-    user: &AuthUser,
+    access: &PermissionSet,
     id: &str,
     revision: u64,
 ) -> ApiResult<(Arc<Registry>, Arc<Connection>, PathBuf)> {
-    let (registry, connection) =
-        Registry::authorized_connection(state, user, id, UI_ACTION, Some(revision)).await?;
+    if !access.allows(UI_ACTION, id) {
+        return Err(AppError::Forbidden);
+    }
+    let registry = state.require::<Registry>();
+    let snapshot = registry.snapshot();
+    snapshot.check_revision(revision)?;
+    let connection = snapshot
+        .connections
+        .get(id)
+        .ok_or(AppError::NotFound)?
+        .clone();
+    if !access.allows_all(&connection.ui_permissions, id) {
+        return Err(AppError::Forbidden);
+    }
     let path = ui_asset(&connection.directory)
         .await?
         .ok_or(AppError::NotFound)?;

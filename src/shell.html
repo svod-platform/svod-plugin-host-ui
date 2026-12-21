@@ -25,6 +25,11 @@
         <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
         <button type="submit">Войти</button>
       </form>
+      <form id="factor-form" hidden>
+        <label>Код из приложения или резервный код<input name="code" autocomplete="one-time-code" spellcheck="false" required></label>
+        <button type="submit">Подтвердить вход</button>
+        <button id="restart-login" type="button">Войти заново</button>
+      </form>
     </section>
     <section id="workspace" class="host-workspace" aria-labelledby="workspace-title" hidden>
       <nav class="host-list" aria-labelledby="workspace-title">

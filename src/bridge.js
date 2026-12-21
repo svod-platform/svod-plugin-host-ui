@@ -21,6 +21,7 @@
   // The host binds this port to the opening frame, connection and registry revision.
   Object.defineProperty(window, 'svodPluginUi', {
     value: Object.freeze({
+      permissions: Object.freeze(JSON.parse(atob(document.currentScript.dataset.permissions))),
       query(name, variant, args) {
         if (pending) return Promise.reject(new Error('Дождитесь ответа на предыдущий запрос.'));
         return new Promise((resolve, reject) => {

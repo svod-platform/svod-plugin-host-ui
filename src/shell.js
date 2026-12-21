@@ -1,9 +1,11 @@
-'use strict';
+/* global csrf */
 
 const $ = id => document.getElementById(id);
 const api = '/api/v1';
 const list = $('connections');
 const loginForm = $('login-form');
+const factorForm = $('factor-form');
+const restartLogin = $('restart-login');
 let user;
 let catalog;
 let opened;
@@ -16,9 +18,16 @@ function announce(message = '') {
 }
 
 async function request(path, { signal, body, method = body === undefined ? 'GET' : 'POST' } = {}) {
+  const headers = new Headers();
+  if (body !== undefined) headers.set('Content-Type', 'application/json');
+  if (csrf && method !== 'GET') {
+    const [cookie, header] = csrf;
+    const prefix = `${cookie}=`;
+    const token = document.cookie.split('; ').find(item => item.startsWith(prefix));
+    if (token) headers.set(header, token.slice(prefix.length));
+  }
   const response = await fetch(api + path, {
-    method, signal, credentials: 'same-origin', cache: 'no-store',
-    ...(body === undefined ? {} : { headers: { 'Content-Type': 'application/json' }, body: JSON.stringify(body) }),
+    method, signal, headers, credentials: 'same-origin', cache: 'no-store', body: JSON.stringify(body),
   });
   if (!response.ok) throw Object.assign(new Error(`HTTP ${response.status}`), { status: response.status });
   return response;
@@ -39,6 +48,13 @@ function closeFrame(message = '') {
   $('view-empty').textContent = message || 'Выберите подключение в списке.';
 }
 
+function resetLogin() {
+  loginForm.reset();
+  factorForm.reset();
+  factorForm.hidden = true;
+  loginForm.hidden = false;
+}
+
 function signOut(message) {
   ++sessionEpoch;
   clearTimeout(refreshTimer);
@@ -47,13 +63,14 @@ function signOut(message) {
   list.replaceChildren();
   $('workspace').hidden = $('account').hidden = true;
   $('sign-in').hidden = false;
-  loginForm.reset();
+  resetLogin();
   if (message) loginForm.elements.login.focus();
   announce(message);
 }
 
 function renderCatalog(next) {
-  if (opened && (opened.revision !== next.revision || !next.connections.some(item => item.id === opened.id))) {
+  if (opened && (opened.revision !== next.revision || !next.connections.some(item =>
+    item.id === opened.id && JSON.stringify(item.permissions) === opened.permissions))) {
     closeFrame('Подключение изменилось или стало недоступно. Откройте интерфейс заново.');
   }
   const changed = !catalog || catalog.revision !== next.revision ||
@@ -75,7 +92,7 @@ function renderCatalog(next) {
     const meta = document.createElement('span');
     meta.textContent = `${item.package} · ${item.version}`;
     button.append(title, meta);
-    button.addEventListener('click', () => openFrame(item, button));
+    button.addEventListener('click', () => openFrame(catalog.connections.find(c => c.id === item.id), button));
     row.append(button);
     return row;
   }));
@@ -117,7 +134,7 @@ async function refreshCatalog() {
 
 async function loadSession() {
   try {
-    user = await (await request('/auth/me')).json();
+    user = await (await request('/me')).json();
   } catch (error) {
     if (error.status !== 401) {
       signOut('Не удалось проверить сессию.');
@@ -127,33 +144,59 @@ async function loadSession() {
     return;
   }
   $('sign-in').hidden = true;
-  $('identity').textContent = user.name || user.login;
+  $('identity').textContent = user.name || user.username;
   $('workspace').hidden = $('account').hidden = false;
   announce();
   await refreshCatalog();
 }
 
-loginForm.addEventListener('submit', async event => {
+async function submitLogin(event) {
   event.preventDefault();
-  const button = loginForm.querySelector('button');
+  const form = event.currentTarget;
+  const factor = form === factorForm;
+  const secret = factor ? form.elements.code : form.elements.password;
+  const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
   button.disabled = true;
+  if (factor) restartLogin.disabled = true;
   announce();
   try {
-    await request('/auth/login', { body: {
-      login: loginForm.elements.login.value,
-      password: loginForm.elements.password.value,
-    } });
-    loginForm.reset();
+    const pending = request(factor ? '/auth/login/totp' : '/auth/login', {
+      body: factor ? { code: secret.value.trim() } : {
+        username: form.elements.login.value,
+        password: secret.value,
+      },
+    });
+    secret.value = '';
+    const response = await pending;
+    if (!factor && (await response.json()).twoFactorRequired) {
+      loginForm.hidden = true;
+      factorForm.hidden = false;
+      factorForm.elements.code.focus();
+      return;
+    }
     await loadSession();
-    if (user) $('logout').focus();
+    if (user) {
+      resetLogin();
+      $('logout').focus();
+    }
   } catch (error) {
-    announce(error.status === 401 ? 'Неверный логин или пароль.' :
-      error.status === 429 ? 'Слишком много попыток входа. Попробуйте чуть позже.' : 'Не удалось войти.');
-    loginForm.elements.password.value = '';
-    loginForm.elements.password.focus();
+    announce(error.status === 401
+      ? (factor ? 'Код неверный или время входа истекло.' : 'Неверный логин или пароль.')
+      : error.status === 429 ? 'Слишком много попыток входа. Попробуйте чуть позже.' : 'Не удалось войти.');
+    secret.focus();
   } finally {
     button.disabled = false;
+    if (factor) restartLogin.disabled = false;
   }
+}
+
+loginForm.addEventListener('submit', submitLogin);
+factorForm.addEventListener('submit', submitLogin);
+restartLogin.addEventListener('click', () => {
+  resetLogin();
+  loginForm.elements.login.focus();
+  announce();
 });
 
 $('logout').addEventListener('click', async () => {
@@ -182,6 +225,7 @@ function openFrame(item, button) {
   const session = {
     id: item.id,
     uid: user.uid,
+    permissions: JSON.stringify(item.permissions),
     revision: catalog.revision,
     controller: new AbortController(),
     endpoint: `/ui/connections/${encodeURIComponent(item.id)}`,
