@@ -4,6 +4,8 @@ const $ = id => document.getElementById(id);
 const api = '/api/v1';
 const list = $('connections');
 const loginForm = $('login-form');
+const factorForm = $('factor-form');
+const restartLogin = $('restart-login');
 let user;
 let catalog;
 let opened;
@@ -46,6 +48,13 @@ function closeFrame(message = '') {
   $('view-empty').textContent = message || 'Выберите подключение в списке.';
 }
 
+function resetLogin() {
+  loginForm.reset();
+  factorForm.reset();
+  factorForm.hidden = true;
+  loginForm.hidden = false;
+}
+
 function signOut(message) {
   ++sessionEpoch;
   clearTimeout(refreshTimer);
@@ -54,7 +63,7 @@ function signOut(message) {
   list.replaceChildren();
   $('workspace').hidden = $('account').hidden = true;
   $('sign-in').hidden = false;
-  loginForm.reset();
+  resetLogin();
   if (message) loginForm.elements.login.focus();
   announce(message);
 }
@@ -141,27 +150,53 @@ async function loadSession() {
   await refreshCatalog();
 }
 
-loginForm.addEventListener('submit', async event => {
+async function submitLogin(event) {
   event.preventDefault();
-  const button = loginForm.querySelector('button');
+  const form = event.currentTarget;
+  const factor = form === factorForm;
+  const secret = factor ? form.elements.code : form.elements.password;
+  const button = form.querySelector('button[type="submit"]');
+  if (button.disabled) return;
   button.disabled = true;
+  if (factor) restartLogin.disabled = true;
   announce();
   try {
-    await request('/auth/login', { body: {
-      username: loginForm.elements.login.value,
-      password: loginForm.elements.password.value,
-    } });
-    loginForm.reset();
+    const pending = request(factor ? '/auth/login/totp' : '/auth/login', {
+      body: factor ? { code: secret.value.trim() } : {
+        username: form.elements.login.value,
+        password: secret.value,
+      },
+    });
+    secret.value = '';
+    const response = await pending;
+    if (!factor && (await response.json()).twoFactorRequired) {
+      loginForm.hidden = true;
+      factorForm.hidden = false;
+      factorForm.elements.code.focus();
+      return;
+    }
     await loadSession();
-    if (user) $('logout').focus();
+    if (user) {
+      resetLogin();
+      $('logout').focus();
+    }
   } catch (error) {
-    announce(error.status === 401 ? 'Неверный логин или пароль.' :
-      error.status === 429 ? 'Слишком много попыток входа. Попробуйте чуть позже.' : 'Не удалось войти.');
-    loginForm.elements.password.value = '';
-    loginForm.elements.password.focus();
+    announce(error.status === 401
+      ? (factor ? 'Код неверный или время входа истекло.' : 'Неверный логин или пароль.')
+      : error.status === 429 ? 'Слишком много попыток входа. Попробуйте чуть позже.' : 'Не удалось войти.');
+    secret.focus();
   } finally {
     button.disabled = false;
+    if (factor) restartLogin.disabled = false;
   }
+}
+
+loginForm.addEventListener('submit', submitLogin);
+factorForm.addEventListener('submit', submitLogin);
+restartLogin.addEventListener('click', () => {
+  resetLogin();
+  loginForm.elements.login.focus();
+  announce();
 });
 
 $('logout').addEventListener('click', async () => {
