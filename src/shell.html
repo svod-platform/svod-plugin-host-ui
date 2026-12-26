@@ -1,48 +1,48 @@
 <!doctype html>
-<html lang="ru">
+<html lang="en">
 <head>
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
-  <title>Подключения</title>
+  <title>Connections</title>
   <link rel="stylesheet" href="./theme.css">
   <script defer src="./shell.js"></script>
 </head>
 <body class="host-shell">
   <header class="host-header">
-    <a class="host-home" href="./">Подключения</a>
+    <a class="host-home" href="./">Connections</a>
     <div id="account" class="host-account" hidden>
       <span id="identity"></span>
-      <button id="logout" type="button">Выйти</button>
+      <button id="logout" type="button">Log out</button>
     </div>
   </header>
   <main class="host-main">
-    <p id="status" class="host-status" role="status">Проверяем сессию…</p>
+    <p id="status" class="host-status" role="status">Checking session…</p>
     <section id="sign-in" class="host-sign-in" aria-labelledby="sign-in-title" hidden>
-      <h1 id="sign-in-title">Вход</h1>
-      <p>Войдите, чтобы открыть интерфейсы ваших подключений.</p>
+      <h1 id="sign-in-title">Sign in</h1>
+      <p>Log in to open your connection interfaces.</p>
       <form id="login-form">
-        <label>Логин<input name="login" autocomplete="username" required></label>
-        <label>Пароль<input name="password" type="password" autocomplete="current-password" required></label>
-        <button type="submit">Войти</button>
+        <label>Username<input name="login" autocomplete="username" required></label>
+        <label>Password<input name="password" type="password" autocomplete="current-password" required></label>
+        <button type="submit">Log in</button>
       </form>
       <form id="factor-form" hidden>
-        <label>Код из приложения или резервный код<input name="code" autocomplete="one-time-code" spellcheck="false" required></label>
-        <button type="submit">Подтвердить вход</button>
-        <button id="restart-login" type="button">Войти заново</button>
+        <label>Authenticator or recovery code<input name="code" autocomplete="one-time-code" spellcheck="false" required></label>
+        <button type="submit">Verify code</button>
+        <button id="restart-login" type="button">Start over</button>
       </form>
     </section>
     <section id="workspace" class="host-workspace" aria-labelledby="workspace-title" hidden>
       <nav class="host-list" aria-labelledby="workspace-title">
-        <h1 id="workspace-title">Подключения</h1>
-        <p id="empty-list" hidden>Нет доступных интерфейсов.</p>
+        <h1 id="workspace-title">Connections</h1>
+        <p id="empty-list" hidden>No interfaces available.</p>
         <ul id="connections"></ul>
       </nav>
       <section class="host-view" aria-labelledby="view-title">
         <div class="host-view-heading">
-          <h2 id="view-title">Интерфейс плагина</h2>
-          <button id="close" type="button" hidden>Закрыть</button>
+          <h2 id="view-title">Plugin interface</h2>
+          <button id="close" type="button" hidden>Close</button>
         </div>
-        <p id="view-empty">Выберите подключение в списке.</p>
+        <p id="view-empty">Select a connection from the list.</p>
         <div id="frame-container"></div>
       </section>
     </section>

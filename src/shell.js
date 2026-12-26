@@ -36,6 +36,7 @@ async function request(path, { signal, body, method = body === undefined ? 'GET'
 function closeFrame(message = '') {
   if (opened) {
     opened.controller.abort();
+    opened.stream?.close();
     opened.port?.close();
     clearTimeout(opened.timer);
     opened.frame?.remove();
@@ -43,9 +44,9 @@ function closeFrame(message = '') {
   }
   list.querySelector('[aria-current]')?.removeAttribute('aria-current');
   $('close').hidden = true;
-  $('view-title').textContent = 'Интерфейс плагина';
+  $('view-title').textContent = 'Plugin interface';
   $('view-empty').hidden = false;
-  $('view-empty').textContent = message || 'Выберите подключение в списке.';
+  $('view-empty').textContent = message || 'Select a connection from the list.';
 }
 
 function resetLogin() {
@@ -71,7 +72,7 @@ function signOut(message) {
 function renderCatalog(next) {
   if (opened && (opened.revision !== next.revision || !next.connections.some(item =>
     item.id === opened.id && JSON.stringify(item.permissions) === opened.permissions))) {
-    closeFrame('Подключение изменилось или стало недоступно. Откройте интерфейс заново.');
+    closeFrame('The connection has changed or is no longer available. Open the interface again.');
   }
   const changed = !catalog || catalog.revision !== next.revision ||
     catalog.connections.length !== next.connections.length ||
@@ -108,7 +109,7 @@ async function refreshCatalog() {
     const next = await response.json();
     if (epoch !== sessionEpoch) return;
     if (user.uid !== next.uid) {
-      signOut('Пользователь сменился. Войдите снова.');
+      signOut('The user has changed. Log in again.');
       return;
     }
     renderCatalog(next);
@@ -118,14 +119,14 @@ async function refreshCatalog() {
     }
   } catch (error) {
     if (epoch !== sessionEpoch) return;
-    if (error.status === 401) signOut('Сессия истекла. Войдите снова.');
+    if (error.status === 401) signOut('Session expired. Log in again.');
     else if (error.status !== 409) {
-      closeFrame('Интерфейс закрыт: не удалось проверить доступ.');
+      closeFrame('Interface closed: access could not be verified.');
       catalog = undefined;
       list.replaceChildren();
       $('empty-list').hidden = true;
       $('status').dataset.catalogError = 'true';
-      announce('Не удалось загрузить список подключений.');
+      announce('Failed to load the connection list.');
     }
   } finally {
     if (epoch === sessionEpoch) refreshTimer = setTimeout(refreshCatalog, 2000);
@@ -137,7 +138,7 @@ async function loadSession() {
     user = await (await request('/me')).json();
   } catch (error) {
     if (error.status !== 401) {
-      signOut('Не удалось проверить сессию.');
+      signOut('Failed to verify the session.');
       return;
     }
     signOut();
@@ -182,8 +183,8 @@ async function submitLogin(event) {
     }
   } catch (error) {
     announce(error.status === 401
-      ? (factor ? 'Код неверный или время входа истекло.' : 'Неверный логин или пароль.')
-      : error.status === 429 ? 'Слишком много попыток входа. Попробуйте чуть позже.' : 'Не удалось войти.');
+      ? (factor ? 'Incorrect code or sign-in expired.' : 'Incorrect username or password.')
+      : error.status === 429 ? 'Too many login attempts. Try again shortly.' : 'Failed to log in.');
     secret.focus();
   } finally {
     button.disabled = false;
@@ -205,10 +206,10 @@ $('logout').addEventListener('click', async () => {
   closeFrame();
   try {
     await request('/auth/logout', { method: 'POST' });
-    signOut('Вы вышли из системы.');
+    signOut('You have logged out.');
   } catch (error) {
     if (error.status === 401) signOut();
-    else announce('Не удалось завершить сессию.');
+    else announce('Failed to end the session.');
   } finally {
     button.disabled = false;
   }
@@ -226,6 +227,9 @@ function openFrame(item, button) {
     id: item.id,
     uid: user.uid,
     permissions: JSON.stringify(item.permissions),
+    subscriptions: new Map(),
+    inflight: 0,
+    deliveries: 0,
     revision: catalog.revision,
     controller: new AbortController(),
     endpoint: `/ui/connections/${encodeURIComponent(item.id)}`,
@@ -235,16 +239,16 @@ function openFrame(item, button) {
   button.setAttribute('aria-current', 'true');
   $('view-title').textContent = item.id;
   $('close').hidden = false;
-  $('view-empty').textContent = 'Загрузка интерфейса…';
+  $('view-empty').textContent = 'Loading interface…';
   const frame = document.createElement('iframe');
   frame.setAttribute('sandbox', 'allow-scripts');
   frame.referrerPolicy = 'no-referrer';
-  frame.title = `Интерфейс подключения ${item.id}`;
+  frame.title = `Connection interface ${item.id}`;
   frame.hidden = true;
   const handshake = new URLSearchParams({ host: location.origin, channel: session.channel });
   frame.src = `${api}${session.endpoint}/document?revision=${session.revision}#${handshake}`;
   session.frame = frame;
-  session.timer = setTimeout(() => closeFrame('Не удалось открыть интерфейс. Проверьте доступ и состояние подключения.'), 8000);
+  session.timer = setTimeout(() => closeFrame('Failed to open the interface. Check access and connection status.'), 8000);
   $('frame-container').append(frame);
 }
 
@@ -259,36 +263,130 @@ window.addEventListener('message', event => {
   session.frame.hidden = false;
 });
 
-async function dispatch(session, message) {
-  if (opened !== session || !Number.isSafeInteger(message?.id)) return;
-  const { id, name, variant, args } = message;
-  const port = session.port;
-  if (session.busy || typeof name !== 'string' || typeof variant !== 'string' ||
-      !args || typeof args !== 'object' || Array.isArray(args)) {
-    port.postMessage({ id, ok: false, error: 'Неверные параметры запроса или предыдущий запрос ещё выполняется.' });
+async function invoke(session, operation) {
+  const { uid, revision } = session;
+  let path = `${session.endpoint}/invoke`;
+  let body = { uid, revision, operation };
+  if (operation.op === 'query') {
+    path = `${session.endpoint}/query`;
+    body = { uid, revision, name: operation.name, variant: operation.variant, args: operation.args };
+  } else if (operation.op === 'command') {
+    if (typeof operation.name !== 'string' || !/^[A-Za-z_][A-Za-z0-9_]{0,63}$/.test(operation.name)) {
+      throw Object.assign(new Error('Invalid command name.'), { status: 400 });
+    }
+    path = `${session.endpoint}/commands/${operation.name}`;
+    body = { uid, revision, payload: operation.payload };
+  } else if (operation.op === 'graphql') {
+    path = `${session.endpoint}/graphql`;
+    const { query, operationName, variables } = operation.request || {};
+    body = { uid, revision, query, operationName, variables };
+  }
+  const result = await request(path, { signal: session.controller.signal, body });
+  return result.json();
+}
+
+function failStream(session, error) {
+  if (opened !== session) return;
+  if (error?.status === 401) signOut('Session expired. Log in again.');
+  else closeFrame('Subscription interrupted. Reopen the interface to refresh the data.');
+}
+
+function streamEvents(session, instance) {
+  const filter = new URLSearchParams({ source: session.id, instance });
+  const stream = new EventSource(`${api}/events?${filter}`);
+  session.stream = stream;
+  stream.addEventListener('reset', () => failStream(session));
+  stream.onerror = () => {
+    if (stream.readyState === EventSource.CLOSED && session.stream === stream) failStream(session);
+  };
+  stream.onmessage = ({ data }) => {
+    if (opened !== session || stream !== session.stream) return;
+    const { eventId, kind, origin } = JSON.parse(data);
+    if (origin?.source !== session.id || origin.instance !== instance) return;
+    const { topic, version } = origin;
+    const key = `${topic}:${version}`;
+    const subscription = session.subscriptions.get(key);
+    if (!subscription) return;
+    if (session.deliveries >= 64) return failStream(session);
+    // SSE checks the audience. Recheck the frame's user and revision before forwarding the hint.
+    session.deliveries++;
+    session.delivery = session.delivery.then(async () => {
+      if (opened !== session || session.subscriptions.get(key) !== subscription) return;
+      const active = await invoke(session, subscription);
+      if (opened === session && active === instance && session.subscriptions.get(key) === subscription) {
+        session.port.postMessage({ event: { eventId, kind, origin: { source: session.id, instance, topic, version } } });
+      }
+    }).catch(error => failStream(session, error)).finally(() => session.deliveries--);
+  };
+}
+
+async function subscription(session, { subscribe, topic, version }) {
+  if (typeof topic !== 'string' || topic.length > 128 || !Number.isSafeInteger(version)) return;
+  const key = `${topic}:${version}`;
+  if (!subscribe) {
+    session.subscriptions.delete(key);
+    if (!session.subscriptions.size) {
+      session.stream?.close();
+      session.stream = undefined;
+    }
     return;
   }
-
-  session.busy = true;
+  if (session.subscriptions.has(key)) return;
+  if (session.subscriptions.size >= 32) return failStream(session);
+  const check = { op: 'events', topic, version };
+  session.subscriptions.set(key, check);
   try {
-    const response = await request(`${session.endpoint}/query`, {
-      signal: session.controller.signal,
-      body: { name, variant, args, uid: session.uid, revision: session.revision },
-    });
-    const rows = await response.json();
-    if (opened === session) port.postMessage({ id, ok: true, rows });
+    const instance = await invoke(session, check);
+    if (opened !== session || session.subscriptions.get(key) !== check || session.stream) return;
+    session.delivery = Promise.resolve();
+    streamEvents(session, instance);
+  } catch (error) {
+    if (session.subscriptions.get(key) === check) failStream(session, error);
+  }
+}
+
+const errors = {
+  400: ['bad_request', 'Check the request parameters.'],
+  401: ['unauthorized', 'Session expired.'],
+  403: ['forbidden', 'Access denied.'],
+  404: ['not_found', 'Operation unavailable.'],
+  409: ['conflict', 'The data or connection has changed.'],
+  413: ['too_large', 'Request too large.'],
+  422: ['bad_request', 'Invalid operation.'],
+  429: ['rate_limited', 'Too many requests.'],
+};
+
+async function dispatch(session, message) {
+  if (opened !== session) return;
+  if (typeof message?.subscribe === 'boolean') return subscription(session, message);
+  if (!Number.isSafeInteger(message?.id)) return;
+  const { id, operation } = message;
+  const reject = status => {
+    const [code, error] = errors[status] || ['unavailable', 'Operation failed.'];
+    session.port.postMessage({ id, ok: false, code, error, status });
+  };
+  if (session.inflight >= 8) return reject(429);
+  if (!operation || typeof operation.op !== 'string') return reject(400);
+  const { op, target } = operation;
+  if (op === 'notify' && (typeof operation.message !== 'string' || !operation.message.trim() ||
+      operation.message.length > 512)) return reject(400);
+  session.inflight++;
+  try {
+    const result = await invoke(session, op === 'notify' ? { op } : operation);
+    if (opened !== session) return;
+    if (op === 'notify') announce(`${session.id}: ${operation.message}`);
+    if (op === 'navigate') {
+      const button = [...list.querySelectorAll('button')].find(item => item.dataset.connection === target);
+      if (!button) return reject(404);
+      requestAnimationFrame(() => { if (opened === session) button.click(); });
+    }
+    session.port.postMessage({ id, ok: true, result });
   } catch (error) {
     if (opened !== session) return;
-    if (error.status === 401) signOut('Сессия истекла. Войдите снова.');
-    else if (error.status === 409) closeFrame('Подключение или пользователь сменились. Откройте интерфейс заново.');
-    else port.postMessage({ id, ok: false, error: ({
-      400: 'Проверьте параметры запроса.',
-      403: 'Нет доступа к запросу.',
-      404: 'Запрос не найден.',
-      413: 'Параметры запроса слишком велики.',
-    })[error.status] || 'Не удалось выполнить запрос.' });
+    if (error.status === 401) signOut('Session expired. Log in again.');
+    else reject(error.status || 503);
   } finally {
-    session.busy = false;
+    session.inflight--;
   }
 }
 
