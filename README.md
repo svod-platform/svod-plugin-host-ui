@@ -1,43 +1,50 @@
-# svod-plugin-host-ui
+# SVOD Plugin Host UI
 
-Open `/api/v1/ui/` to select an active connection. The shell serves one UTF-8 document from the verified plugin process. Embed it with `svod_plugin_sdk::server::handshake_with_ui(package, version, hot_reload, include_str!("../ui/index.html"))`. Inline scripts, styles, translations and images at build time. The 512 KiB limit applies to the whole document. There is no `ui/` directory to install, and the frame cannot fetch external assets. Updating or rolling back the package switches the document and code together.
+A browser shell and restricted runtime for interfaces embedded in SVOD dynamic plugins. Add it when users need a UI for their active connections; the headless [Plugin Host](https://github.com/svod-platform/svod-plugin-host) can run without it.
 
-`PluginHostUi::new(project_css)` injects the product stylesheet. Optionally add `.with_dictionary(svod_plugin_i18n::interface_messages)` to pass platform messages and translations scoped to the current connection and package. Rebuild older interfaces that used `window.svodPluginUi` with the runtime below.
-
-```js
-const runtime = window.createPluginRuntime();
-const rows = await runtime.query("records", "page", { limit: 20 });
-const stop = runtime.events.subscribe("records.changed", 1, hint => refresh(hint.eventId));
-addEventListener("pagehide", stop, { once: true });
-```
-
-| Call | Scope |
-|---|---|
-| `query(name, variant, args)` | Registered query on this connection, including internal variants. Returns rows. |
-| `command(name, payload)` | Approved command with input and result validation. A timeout does not imply the write failed. |
-| `graphql({query, operationName, variables})` | Requires `plugin.ui.graphql` here. Each source is checked independently against the viewer's grants. |
-| `jobs.submit(name, variant, args)`, `jobs.cancel(id)` | Queue a published query, or request cancellation of the viewer's job on the same connection revision. |
-| `events.subscribe(topic, version, callback)` | Requires `events.subscribe`. Returns an unsubscribe function. Notifications contain `eventId`, `kind` and `origin`, not publication data. Read the current value again. |
-| `settings.get()`, `settings.update(revision, values)` | Administrators only. Returns `{revision, values}` or the new revision. Secret fields are excluded and cannot be patched. Reopen after a revision change. |
-| `permissions.can(key)` | Check visibility. `plugin.ui.settings` reflects administrator access, not an assignable grant. |
-| `navigation.open(connectionId)`, `notifications.show(text)` | Open an authorized catalog entry or show plain text prefixed by the connection ID. No arbitrary URLs or HTML. |
-| `theme.subscribe(callback)`, `i18n.translate(key)` | Observe the light/dark preference or read a message. An unknown key returns the key itself. |
-
-The frame has an opaque origin and communicates over a dedicated `MessageChannel`. The shell owns the session, CSRF transport and event stream. The server requires `plugin.ui`, the package's `ui_permissions`, and the operation's permissions. It rejects a changed user or registry revision. The shell discards the frame and subscriptions on logout, revocation or replacement. Do not put credentials in the embedded HTML or return them as business data.
-
-## Build
-
-Rust stable, edition 2024, PostgreSQL, `protoc`. Place `svod-kernel` 0.4 alongside, with `EventRouter`, `svod-plugin-host`, `svod-plugin-rbac`, `svod-plugin-protocol`, and `svod-plugin-sdk` for gRPC v3.
-
-```sh
-cargo test --locked
-```
-
-Integrating into the application from a sibling directory:
+## Integrate in your product
 
 ```toml
 svod-plugin-host-ui = { version = "0.1", path = "../svod-plugin-host-ui" }
 ```
+
+Add to the product's plugin vector after the plugin host:
+
+```rust
+Box::new(svod_plugin_host_ui::PluginHostUi::new(include_str!("plugin-theme.css")))
+```
+
+The argument is a static CSS string. You can pass `""` if you do not have a project stylesheet. With the optional [i18n](https://github.com/svod-platform/svod-plugin-i18n) plugin available in your product, use `.with_dictionary(svod_plugin_i18n::interface_messages)` for product and package messages.
+
+Open `/api/v1/ui/` in an authenticated product session. The shell lists the active connections that advertise UI documents and for which the viewer has permission.
+
+## Embed a UI in a dynamic plugin
+
+In the plugin's `Handshake` implementation, use [the SDK](https://github.com/svod-platform/svod-plugin-sdk):
+
+```rust
+svod_plugin_sdk::server::handshake_with_ui(
+    "example",
+    env!("CARGO_PKG_VERSION"),
+    false,
+    include_str!("../ui/index.html"),
+)
+```
+
+All HTML, scripts, styles and images must be contained in that document (512 KiB maximum). It ships in the compiled binary, not a separate package directory. The host gives it a dedicated message channel; use `window.createPluginRuntime()` for query, command, permissions, theme, event hints and other supported operations. Do not fetch a product URL directly or pass session credentials into the frame.
+
+- [UI authoring and runtime API reference](docs/guide.md)
+- [SDK and protocol](https://github.com/svod-platform/svod-plugin-sdk)
+
+## Develop
+
+Use compatible sibling source checkouts for `svod-plugin-host-ui` 0.1, `svod-plugin-host` 0.1, `svod-kernel` 0.4, RBAC 0.1 and the host's transitive path dependencies (SDK, protocol, tracing, Auth and Notifications). See [Cargo.toml](Cargo.toml) and the [host build instructions](https://github.com/svod-platform/svod-plugin-host). Rust stable, edition 2024, PostgreSQL native development libraries and `protoc` are needed.
+
+```sh
+cargo test --manifest-path svod-plugin-host-ui/Cargo.toml --locked
+```
+
+See the [SVOD workspace setup and dependency map](https://github.com/svod-platform/.github/blob/main/docs/workspace.md) for the full source checkout.
 
 ## License
 
